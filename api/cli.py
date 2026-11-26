@@ -27,13 +27,19 @@ from sefaz.cert_a1 import (
     carregar_certificado_configurado,
     carregar_certificado_de_env,
 )
-from sefaz.controle_nsu import ErroBloqueioSEFAZ, EstadoCursorNSU
+from sefaz.controle_nsu import (
+    MOTIVO_LIMITE_POR_CNPJ,
+    ErroBloqueioSEFAZ,
+    EstadoCursorNSU,
+    hora_local_hhmm,
+)
 from sefaz.dist_dfe import (
     ClienteNFeDistribuicaoDFe,
     ErroComunicacaoSEFAZ,
     RespostaDistDFe,
     parse_resposta_dist_dfe,
     resolver_ambiente_sefaz,
+    resolver_intervalo_sefaz_minutos,
     resolver_tentativas_sefaz,
     resolver_timeout_sefaz,
 )
@@ -386,6 +392,12 @@ def _imprimir_resumo_sync_terminal(resumo: ResumoExecucaoSync) -> None:
     print(f"Tentativas de conexão usadas    : {resumo.tentativas_usadas}")
     for falha in resumo.falhas_conexao:
         print(f"  - Falha de conexão            : {falha}")
+    if resumo.proxima_busca_liberada_em is not None and not resumo.bloqueado_656:
+        print(
+            "Próxima busca liberada às       : "
+            f"{hora_local_hhmm(resumo.proxima_busca_liberada_em)} "
+            f"(motivo: {MOTIVO_LIMITE_POR_CNPJ})"
+        )
     if resumo.erro:
         print(f"Erro                            : {resumo.erro}")
     print("=" * 64)
@@ -396,6 +408,7 @@ def _executar_sincronizar_sefaz(args: argparse.Namespace) -> int:
     try:
         timeout = resolver_timeout_sefaz(args.timeout)
         tentativas = resolver_tentativas_sefaz(args.tentativas)
+        intervalo = 0 if args.demo else resolver_intervalo_sefaz_minutos()
     except ValueError as exc:
         print(f"Erro: {exc}", file=sys.stderr)
         return 1
@@ -440,6 +453,7 @@ def _executar_sincronizar_sefaz(args: argparse.Namespace) -> int:
                 ambiente=amb,
                 tentativas=tentativas,
                 documento_consulta=cliente.documento_consulta,
+                intervalo_minutos=intervalo,
             )
         except (ErroCertificadoA1, ErroBloqueioSEFAZ, ErroComunicacaoSEFAZ) as exc:
             print(f"Erro: {exc}", file=sys.stderr)

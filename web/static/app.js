@@ -1380,7 +1380,17 @@
       }
 
       if (bannerBloqueio) {
-        if (st.bloqueado) {
+        if (st.bloqueado && st.tipo_bloqueio === "intervalo") {
+          const hhmm = st.proxima_busca_liberada_em
+            ? new Date(st.proxima_busca_liberada_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
+            : "";
+          bannerBloqueio.classList.remove("hidden");
+          bannerBloqueio.innerHTML = `
+            ⏳ <strong>Próxima busca liberada às ${escaparHtml(hhmm)}.</strong>
+            Motivo: o limite da SEFAZ vale por CNPJ e pode afetar outros sistemas que usam o mesmo certificado.
+          `;
+          if (btnSync) btnSync.disabled = true;
+        } else if (st.bloqueado) {
           const minRest = Math.max(1, Math.ceil((st.segundos_bloqueio_restantes || 0) / 60));
           const dtAte = st.cursor?.bloqueado_ate
             ? new Date(st.cursor.bloqueado_ate).toLocaleTimeString("pt-BR")
@@ -1528,6 +1538,11 @@
     }
   };
 
+  const DICA_RESUMO_NFE =
+    "Esta nota veio só como resumo (resNFe). A ciência da operação é feita pelo seu ERP, " +
+    "não por este app. Depois dela, o XML completo chega na próxima busca e substitui o " +
+    "resumo. O nfe-local apenas lê: ele nunca manifesta.";
+
   const renderizarBadgesRecebida = (nota) => {
     const badges = [];
     if (nota.situacao === "AUTORIZADA") {
@@ -1540,9 +1555,19 @@
       badges.push(`<span class="badge badge-type">${escaparHtml(nota.situacao)}</span>`);
     }
 
-    if (nota.manifestacao_necessaria) {
+    if (nota.manifestacao_necessaria && nota.ciencia_registrada) {
+      const quando = nota.ciencia_registrada_em
+        ? new Date(nota.ciencia_registrada_em).toLocaleDateString("pt-BR")
+        : "";
+      const rotulo = quando
+        ? `Ciência registrada em ${quando}: aguardando o XML completo`
+        : "Ciência registrada: aguardando o XML completo";
       badges.push(
-        '<span class="badge badge-warn" title="Registre Ciência da Operação (210210) para baixar o procNFe completo">⚠️ Exige Manifestação (210210)</span>'
+        `<span class="badge badge-warn" title="${DICA_RESUMO_NFE}">⏳ ${escaparHtml(rotulo)}</span>`
+      );
+    } else if (nota.manifestacao_necessaria) {
+      badges.push(
+        `<span class="badge badge-warn" title="${DICA_RESUMO_NFE}">⚠️ Exige Manifestação (210210)</span>`
       );
     }
     return badges.join(" ");

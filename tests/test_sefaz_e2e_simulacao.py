@@ -223,6 +223,11 @@ class TestSefazE2ESimulacao:
             assert "12.ABC.345/01DE-35" in resp_danfe.text
 
             # --- CENÁRIO E2E 2: Rodada seguinte (ultNSU=4) recebe cStat 137 (vazio) ---
+            # O intervalo mínimo vale mesmo após cStat 138: simula a passagem dos 60 minutos.
+            assert client.post("/api/recebidas/sincronizar").status_code == 429
+            cursor_liberado = repo.obter_cursor(ambiente=2)
+            cursor_liberado.bloqueado_ate = None
+            repo.salvar_cursor(cursor_liberado)
             resp_sync_2 = client.post("/api/recebidas/sincronizar")
             assert resp_sync_2.status_code == 200
             resumo_2 = resp_sync_2.json()

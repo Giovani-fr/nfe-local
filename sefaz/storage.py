@@ -6,7 +6,7 @@ import gzip
 import os
 import sqlite3
 from collections.abc import Callable, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
@@ -221,6 +221,10 @@ class RegistroNotaRecebida(BaseModel):
     valor_total: Decimal = DECIMAL_ZERO
     situacao: str
     manifestacao_necessaria: bool = False
+    # Data do evento de ciência (210210) ou confirmação (210200) já visto para a chave.
+    # Derivado de `eventos_recebidos` na leitura; o app só lê, nunca manifesta.
+    ciencia_registrada: bool = False
+    ciencia_registrada_em: datetime | None = None
     valido: bool = True
     origem: str = ORIGEM_DISTDFE
     papel: str | None = None
@@ -259,6 +263,7 @@ class ResumoExecucaoSync(BaseModel):
     eventos_registrados: int = 0
     bloqueado_656: bool = False
     fila_zerada: bool = False
+    proxima_busca_liberada_em: datetime | None = None
     adn_novas_notas: int = 0
     tentativas_usadas: int = 0
     falhas_conexao: list[str] = Field(default_factory=list)
@@ -316,7 +321,23 @@ def _data_filtro_iso(valor: date | datetime | str | None) -> str | None:
     return limpo[:10]
 
 
-def _converter_linha_nota(row: sqlite3.Row) -> RegistroNotaRecebida:
+TIPOS_EVENTO_CIENCIA: tuple[str, ...] = ("210210", "210200")
+
+
+def _mapa_ciencia(conn: sqlite3.Connection) -> dict[str, datetime | None]:
+    """chave -> data do evento de ciência/confirmação mais antigo (None se a data faltar)."""
+    marcas = ",".join("?" for _ in TIPOS_EVENTO_CIENCIA)
+    rows = conn.execute(
+        f"SELECT chave, MIN(data_evento) AS data_evento FROM eventos_recebidos "  # noqa: S608
+        f"WHERE tipo_evento IN ({marcas}) GROUP BY chave",
+        TIPOS_EVENTO_CIENCIA,
+    ).fetchall()
+    return {r["chave"]: _iso_para_dt(r["data_evento"]) for r in rows}
+
+
+def _converter_linha_nota(
+    row: sqlite3.Row, ciencia: dict[str, datetime | None] | None = None
+) -> RegistroNotaRecebida:
     amb: Literal[1, 2] = 1 if int(row["ambiente"]) == 1 else 2
     dt_atualizado = _iso_para_dt(row["atualizado_em"]) or datetime.now(UTC)
     return RegistroNotaRecebida(
@@ -338,6 +359,8 @@ def _converter_linha_nota(row: sqlite3.Row) -> RegistroNotaRecebida:
         valor_total=para_decimal(row["valor_total"]),
         situacao=row["situacao"],
         manifestacao_necessaria=bool(row["manifestacao_necessaria"]),
+        ciencia_registrada=bool(ciencia) and row["chave"] in ciencia,
+        ciencia_registrada_em=(ciencia or {}).get(row["chave"]),
         valido=bool(row["valido"]),
         origem=row["origem"] or ORIGEM_DISTDFE,
         papel=row["papel"],
@@ -837,10 +860,11 @@ class RepositorioDistDFeSQLite:
                 """,
                 (chave_limpa,),
             ).fetchone()
+            ciencia = _mapa_ciencia(conn)
 
         if row is None:
             return None
-        return _converter_linha_nota(row)
+        return _converter_linha_nota(row, ciencia)
 
     def obter_xml_nota_recebida(self, chave: str) -> bytes | None:
         """Recupera e descompacta o XML original (`xml_gzip`) de uma nota recebida."""
@@ -956,8 +980,9 @@ class RepositorioDistDFeSQLite:
                     tip_param,
                 ),
             ).fetchall()
+            ciencia = _mapa_ciencia(conn)
 
-        notas = [_converter_linha_nota(r) for r in rows]
+        notas = [_converter_linha_nota(r, ciencia) for r in rows]
         for n in notas:
             n.papel_visao = calcular_papel_visao(
                 documento_alvo, n.emitente_documento, n.destinatario_documento, n.papel
@@ -1333,6 +1358,7 @@ class RepositorioDistDFeSQLite:
                 ORDER BY COALESCE(data_emissao, '') DESC, nsu DESC
                 """
             ).fetchall()
+            ciencia = _mapa_ciencia(conn)
 
         resultados: list[ResultadoAnalise] = []
         for r in rows:
@@ -1364,7 +1390,17 @@ class RepositorioDistDFeSQLite:
             except ValueError:
                 continue
             alertas = []
-            if r["manifestacao_necessaria"]:
+            if r["manifestacao_necessaria"] and chave in ciencia:
+                quando = ciencia[chave]
+                em = f" em {quando.astimezone().strftime('%d/%m/%Y')}" if quando else ""
+                alertas.append(
+                    AlertaValidacao(
+                        codigo="AGUARDANDO_XML_COMPLETO",
+                        severidade="AVISO",
+                        mensagem=f"Ciência registrada{em}: aguardando o XML completo.",
+                    )
+                )
+            elif r["manifestacao_necessaria"]:
                 alertas.append(
                     AlertaValidacao(
                         codigo="MANIFESTACAO_NECESSARIA",
@@ -1577,8 +1613,13 @@ def sincronizar_dist_dfe(
     esperas_retentativa: Sequence[float] = ESPERAS_RETENTATIVA_PADRAO,
     dormir_fn: Callable[[float], None] | None = None,
     documento_consulta: str | None = None,
+    intervalo_minutos: int = 0,
 ) -> ResumoExecucaoSync:
-    """Executa uma rodada completa de sincronização `DistDFe` persistindo NSU, notas e logs."""
+    """Executa uma rodada completa de sincronização `DistDFe` persistindo NSU, notas e logs.
+
+    `intervalo_minutos` > 0 bloqueia nova busca por esse tempo ao fim de uma rodada que
+    obteve resposta da SEFAZ (mesmo `138`). Sem resposta (falha de conexão) não bloqueia.
+    """
     obter_agora = relogio_fn if relogio_fn is not None else (lambda: datetime.now(UTC))
     cursor_inicial = repo.obter_cursor(ambiente=ambiente)
     if documento_consulta:
@@ -1618,6 +1659,20 @@ def sincronizar_dist_dfe(
         elif status == "EVENTO":
             eventos += 1
 
+    cursor_final = resultado_loop.cursor
+    liberada_em: datetime | None = None
+    if (
+        intervalo_minutos > 0
+        and resultado_loop.respostas
+        and not resultado_loop.bloqueado_656
+        and cursor_final.bloqueado_ate is None
+    ):
+        liberada_em = agora_ref + timedelta(minutes=intervalo_minutos)
+        cursor_final = cursor_final.model_copy(update={"bloqueado_ate": liberada_em})
+        repo.salvar_cursor(cursor_final)
+    elif cursor_final.bloqueado_ate is not None:
+        liberada_em = cursor_final.bloqueado_ate
+
     erro = resultado_loop.erro_conexao
     if erro is not None:
         falha = resultado_loop.falha_conexao
@@ -1639,7 +1694,8 @@ def sincronizar_dist_dfe(
     )
 
     return ResumoExecucaoSync(
-        cursor=resultado_loop.cursor,
+        cursor=cursor_final,
+        proxima_busca_liberada_em=liberada_em,
         paginas_consultadas=resultado_loop.paginas_consultadas,
         documentos_processados=len(processados),
         novas_notas=novas,

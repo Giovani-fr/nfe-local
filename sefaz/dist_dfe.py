@@ -53,6 +53,8 @@ TENTATIVAS_MAXIMO = 5
 ESPERAS_RETENTATIVA_PADRAO: tuple[float, ...] = (5.0, 15.0, 30.0)
 VARIAVEL_TIMEOUT = "NFE_SEFAZ_TIMEOUT"
 VARIAVEL_TENTATIVAS = "NFE_SEFAZ_TENTATIVAS"
+VARIAVEL_INTERVALO = "NFE_SEFAZ_INTERVALO_MINUTOS"
+INTERVALO_MINIMO_MINUTOS = 60
 
 
 def resolver_timeout_sefaz(explicito: float | str | None = None) -> float:
@@ -89,6 +91,25 @@ def resolver_tentativas_sefaz(explicita: int | str | None = None) -> int:
         raise ValueError(
             f"O número de tentativas deve ser um inteiro de 1 a {TENTATIVAS_MAXIMO} "
             f"(--tentativas ou {VARIAVEL_TENTATIVAS})."
+        )
+    return valor
+
+
+def resolver_intervalo_sefaz_minutos(explicito: int | str | None = None) -> int:
+    """Intervalo mínimo entre buscas (min): argumento, env `NFE_SEFAZ_INTERVALO_MINUTOS` ou 60."""
+    bruto: int | str | None = explicito
+    if bruto is None:
+        bruto = os.environ.get(VARIAVEL_INTERVALO, "").strip() or None
+    if bruto is None:
+        return INTERVALO_MINIMO_MINUTOS
+    try:
+        valor = int(bruto)
+    except (TypeError, ValueError):
+        valor = 0
+    if valor < INTERVALO_MINIMO_MINUTOS:
+        raise ValueError(
+            f"O intervalo entre buscas de NF-e deve ser um inteiro de no mínimo "
+            f"{INTERVALO_MINIMO_MINUTOS} minutos ({VARIAVEL_INTERVALO})."
         )
     return valor
 

@@ -24,6 +24,20 @@ CSTAT_CONSUMO_INDEVIDO = "656"
 TEMPO_BLOQUEIO_656_SEGUNDOS = 3600
 TEMPO_ESPERA_137_SEGUNDOS = 3600
 
+MOTIVO_LIMITE_POR_CNPJ = (
+    "o limite da SEFAZ vale por CNPJ e pode afetar outros sistemas que usam o mesmo certificado"
+)
+
+
+def hora_local_hhmm(momento: datetime) -> str:
+    """`HH:MM` no fuso do computador (o que o usuário vê no relógio)."""
+    return _normalizar_utc(momento).astimezone().strftime("%H:%M")
+
+
+def bloqueio_e_656(cursor: EstadoCursorNSU) -> bool:
+    """True quando a trava atual vem do `cStat 656`; senão é o intervalo mínimo entre buscas."""
+    return (cursor.ultimo_cstat or "") == CSTAT_CONSUMO_INDEVIDO
+
 
 class ErroBloqueioSEFAZ(Exception):
     """Exceção levantada quando uma consulta é tentada durante a janela de bloqueio da SEFAZ."""
@@ -105,6 +119,16 @@ def verificar_janela_consulta(
     if ref < alvo:
         segundos = max(1, int(math.ceil((alvo - ref).total_seconds())))
         minutos = max(1, math.ceil(segundos / 60))
+        if not bloqueio_e_656(cursor):
+            raise ErroBloqueioSEFAZ(
+                (
+                    f"Próxima busca liberada às {hora_local_hhmm(alvo)} "
+                    f"(~{minutos} min). Motivo: {MOTIVO_LIMITE_POR_CNPJ}."
+                ),
+                bloqueado_ate=alvo,
+                segundos_restantes=segundos,
+                motivo=f"Intervalo mínimo entre buscas: {MOTIVO_LIMITE_POR_CNPJ}",
+            )
         motivo_str = cursor.ultimo_motivo or "Consumo Indevido (cStat 656)"
         raise ErroBloqueioSEFAZ(
             (

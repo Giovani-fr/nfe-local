@@ -68,8 +68,10 @@ from sefaz.cert_a1 import (
 )
 from sefaz.controle_nsu import (
     CSTAT_DOCS_LOCALIZADOS,
+    MOTIVO_LIMITE_POR_CNPJ,
     ErroBloqueioSEFAZ,
     EstadoCursorNSU,
+    bloqueio_e_656,
     verificar_janela_consulta,
 )
 from sefaz.descompactador import compactar_xml_para_doc_zip_b64
@@ -79,6 +81,7 @@ from sefaz.dist_dfe import (
     ItemDocZip,
     RespostaDistDFe,
     resolver_ambiente_sefaz,
+    resolver_intervalo_sefaz_minutos,
     resolver_tentativas_sefaz,
     resolver_timeout_sefaz,
 )
@@ -198,6 +201,11 @@ class StatusRecebidasSEFAZ(BaseModel):
     cursor: EstadoCursorNSU
     bloqueado: bool = False
     segundos_bloqueio_restantes: int = 0
+    # "656" (consumo indevido) ou "intervalo" (mínimo entre buscas, mesmo após cStat 138).
+    tipo_bloqueio: Literal["656", "intervalo"] | None = None
+    proxima_busca_liberada_em: datetime | None = None
+    motivo_bloqueio: str | None = None
+    intervalo_minutos: int = 60
     ultimos_logs: list[RegistroSyncLog] = Field(default_factory=list)
     cursor_adn: EstadoCursorADN = Field(default_factory=EstadoCursorADN)
     bloqueado_adn: bool = False
@@ -1015,6 +1023,19 @@ def _montar_status_recebidas_sefaz(ambiente_override: int | None = None) -> Stat
     repo = obter_repositorio_recebidas()
     cursor = repo.obter_cursor(ambiente=amb)
     bloqueado, segundos_restantes = _calcular_estado_bloqueio(cursor)
+    tipo_bloqueio: Literal["656", "intervalo"] | None = None
+    motivo_bloqueio: str | None = None
+    if bloqueado:
+        if bloqueio_e_656(cursor):
+            tipo_bloqueio = "656"
+            motivo_bloqueio = cursor.ultimo_motivo or "Consumo Indevido (cStat 656)"
+        else:
+            tipo_bloqueio = "intervalo"
+            motivo_bloqueio = f"Intervalo mínimo entre buscas: {MOTIVO_LIMITE_POR_CNPJ}"
+    try:
+        intervalo = resolver_intervalo_sefaz_minutos()
+    except ValueError:
+        intervalo = 60
     ultimos_logs = repo.listar_logs_sync(limite=5)
     cursor_adn = repo.obter_cursor_adn(amb)
     bloqueado_adn, segundos_adn = _calcular_estado_bloqueio(cursor_adn)  # type: ignore[arg-type]
@@ -1035,6 +1056,10 @@ def _montar_status_recebidas_sefaz(ambiente_override: int | None = None) -> Stat
         cursor=cursor,
         bloqueado=bloqueado,
         segundos_bloqueio_restantes=segundos_restantes,
+        tipo_bloqueio=tipo_bloqueio,
+        proxima_busca_liberada_em=cursor.bloqueado_ate if bloqueado else None,
+        motivo_bloqueio=motivo_bloqueio,
+        intervalo_minutos=intervalo,
         ultimos_logs=ultimos_logs,
         cursor_adn=cursor_adn,
         bloqueado_adn=bloqueado_adn,
@@ -1142,6 +1167,7 @@ def sincronizar_recebidas_sefaz(
     try:
         n_tentativas = resolver_tentativas_sefaz(tentativas)
         tempo_limite = resolver_timeout_sefaz(timeout)
+        intervalo = resolver_intervalo_sefaz_minutos()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     esperas_sef: tuple[float, ...] | None = None
@@ -1189,6 +1215,7 @@ def sincronizar_recebidas_sefaz(
             ambiente=amb,
             tentativas=n_tentativas,
             documento_consulta=documento_sef,
+            intervalo_minutos=intervalo,
             **({"esperas_retentativa": esperas_sef} if esperas_sef is not None else {}),
         )
     except ErroBloqueioSEFAZ as exc:

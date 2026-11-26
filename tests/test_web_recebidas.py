@@ -279,6 +279,14 @@ class TestRotasRecebidasSEFAZ:
         assert dados_sync["novas_notas"] == 1
         assert dados_sync["cursor"]["ultimo_nsu"] == "000000000000010"
 
+        # 2b. Mesmo com cStat 138, a nova busca fica bloqueada pelo intervalo mínimo (429)
+        resp_intervalo = client.post("/api/recebidas/sincronizar")
+        assert resp_intervalo.status_code == 429
+        assert "Próxima busca liberada às" in resp_intervalo.json()["detail"]
+        cursor_ok = repo_sqlite.obter_cursor(ambiente=2)
+        cursor_ok.bloqueado_ate = None
+        repo_sqlite.salvar_cursor(cursor_ok)
+
         # 3. Quando a SEFAZ levanta ErroComunicacaoSEFAZ -> HTTP 502
         def fake_erro_rede(ult_nsu: str) -> RespostaDistDFe:
             raise ErroComunicacaoSEFAZ("Falha simulada de TLS com a SEFAZ")
